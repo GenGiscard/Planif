@@ -224,6 +224,27 @@ th.day.today{color:var(--accent)}
 th.part{background:var(--card);position:sticky;top:29px;z-index:5;font-weight:500;font-size:11.5px;
   color:var(--ink-3);padding:3px 4px 6px;width:var(--colw);min-width:var(--colw);border-bottom:1px solid var(--line-2)}
 th.part.we,th.day.we{background:var(--card-2)}
+th.cvt{background:var(--card);position:sticky;top:58px;z-index:5;padding:2px 2px 4px;
+  border-bottom:1px solid var(--line-2);text-align:center;line-height:1.1}
+th.cvt.we{background:var(--card-2)}
+th.cvt input{width:100%;max-width:62px;border:1px solid transparent;background:transparent;
+  text-align:center;font-size:12.5px;font-weight:700;padding:2px 0;border-radius:3px;
+  font-variant-numeric:tabular-nums;-moz-appearance:textfield}
+th.cvt input::-webkit-outer-spin-button,th.cvt input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+th.cvt input:hover{border-color:var(--line)}
+th.cvt input:focus{border-color:var(--accent);background:var(--card);outline:none}
+th.cvt input::placeholder{color:var(--line-2);font-weight:400}
+th.cvt .rat{display:block;font-size:8.5px;color:var(--ink-3);font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden}
+body.dense th.cvt .rat{display:none}
+.cvtjour{display:flex;align-items:center;gap:9px;background:var(--card);border:1px solid var(--line);
+  border-radius:8px;padding:9px 12px;margin-bottom:11px;flex-wrap:wrap}
+.cvtjour b{font-size:12.5px}
+.cvtjour .bloc{display:flex;align-items:center;gap:6px;font-size:12.5px}
+.cvtjour input{width:66px;padding:6px;text-align:center;font-weight:700;font-size:14px;
+  border:1px solid var(--line-2);border-radius:5px;background:var(--card);color:var(--ink);
+  font-variant-numeric:tabular-nums}
+.cvtjour .rat{font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
 th.corner{position:sticky;left:0;top:0;z-index:7;background:var(--card);width:var(--namew);min-width:var(--namew);
   border-bottom:1px solid var(--line-2);border-right:1px solid var(--line-2);text-align:left;
   padding:8px 12px;font-weight:600;color:var(--ink-2);font-size:12px}
@@ -571,6 +592,9 @@ body.nopin .burger{display:block}
   td.tot{font-size:7.6px!important}
   th.day{font-size:8.6px!important;padding:3px 1px 1px}
   th.part{font-size:7.6px!important;padding:1px}
+  th.cvt{padding:1px!important}
+  th.cvt input{font-size:8.6px!important;border:none!important;max-width:none!important}
+  th.cvt .rat{display:none}
   td.name{padding:2px 4px!important}
   td.count{padding:2px 4px!important}
   td.name,td.count,th.corner,th.cornerc,th.day,th.part,.grouphead{position:static}
@@ -735,7 +759,7 @@ body.nopin .burger{display:block}
 /* ============================================================
    1. CONSTANTES
    ============================================================ */
-const VERSION = "v21 — 7 novembre 2026";
+const VERSION = "v22 — 11 décembre 2026";
 const LKEY = "silla-resto";
 const DEF_DB = "https://towerdefense-c303b-default-rtdb.europe-west1.firebasedatabase.app";
 const DB_ANCIENNES = ["https://towerdefense-c303b-default-rtdb.firebaseio.com",
@@ -774,7 +798,9 @@ const REGLES_DEF = {
   majoFerie:0,           /* majoration des heures travaillées un jour férié, en % */
   cpParMois:2.5,         /* jours ouvrables acquis par mois de travail */
   cpDebutPeriode:"06-01",/* début de la période de référence, jour et mois */
-  cpSamedi:true          /* le samedi est un jour ouvrable décompté */
+  cpSamedi:true,         /* le samedi est un jour ouvrable décompté */
+  cvtMoyen:20,           /* au-delà, le service est chargé */
+  cvtFort:35             /* au-delà, le service est tendu */
 };
 const R = () => ({...REGLES_DEF, ...(ST.cfg.regles||{})});
 
@@ -1228,7 +1254,7 @@ let ST = {
   cfg:{ resto:{nom:"Mon restaurant",ville:"",adresse:"",lat:48.638,lon:4.949},
         services:[...SERVICES_DEF], postes:[...POSTES_DEF], posteService:{}, favoris:favDefaut() },
   employes:{}, sem:{}, reel:{}, validations:{}, traces:{},
-  cache:{}, cacheReel:{}, replie:{}, point:{}, evp:{}, dem:{}, indispo:{}
+  cache:{}, cacheReel:{}, replie:{}, point:{}, evp:{}, dem:{}, indispo:{}, cvt:{}
 };
 let lundi = lundiDe(new Date());
 let jourActif = (new Date().getDay()||7)-1;
@@ -1255,12 +1281,14 @@ let modeGlisse = LS.get("modeGlisse","dupliquer");
 if(!LS.get("modeGlisseV2",false)){ modeGlisse="dupliquer"; LS.set("modeGlisse",modeGlisse); LS.set("modeGlisseV2",true); }
 
 function mirroir(){
-  LS.set("mir",{cfg:ST.cfg,employes:ST.employes,replie:ST.replie,semId:semId(lundi),sem:ST.sem});
+  LS.set("mir",{cfg:ST.cfg,employes:ST.employes,replie:ST.replie,semId:semId(lundi),
+    sem:ST.sem,cvt:ST.cvt,indispo:ST.indispo});
 }
 function chargerMirroir(){
   const o=LS.get("mir",null); if(!o) return;
   if(o.cfg) ST.cfg={...ST.cfg,...o.cfg};
   ST.employes=o.employes||{}; ST.replie=o.replie||{};
+  ST.cvt=o.cvt||{}; ST.indispo=o.indispo||{};
   if(o.semId===semId(lundi)) ST.sem=o.sem||{};
 }
 
@@ -1335,6 +1363,10 @@ async function initFirebase(){
     },()=>{ majSync("off","Accès refusé"); toast("Firebase refuse la lecture du nœud « "+dbNode+" »"); });
     FB.onValue(FB.ref(FB.db,dbNode+"/employes"),s=>{ ST.employes=s.val()||{}; mirroir(); abonnerPointages(); rendre(); });
     FB.onValue(FB.ref(FB.db,dbNode+"/validations"),s=>{ ST.validations=s.val()||{}; rendre(); });
+    FB.onValue(FB.ref(FB.db,dbNode+"/couverts"),s=>{
+      ST.cvt=s.val()||{};
+      if(["planning","journalier","timeline","accueil"].includes(vue)) rendre();
+    });
     FB.onValue(FB.ref(FB.db,dbNode+"/indispo"),s=>{ ST.indispo=s.val()||{}; if(vue==="planning")rendre(); });
     FB.onValue(FB.ref(FB.db,dbNode+"/evp"),s=>{ ST.evp=s.val()||{}; if(["evp","paye"].includes(vue))rendre(); });
     FB.onValue(FB.ref(FB.db,dbNode+"/traces"),s=>{ ST.traces=s.val()||{}; if(vue==="traces")rendre(); });
@@ -1434,6 +1466,22 @@ function ecrireIndispo(empId,dd,part,val){
   (ST.indispo[empId]||={}); (ST.indispo[empId][dd]||={});
   if(val) ST.indispo[empId][dd][part]=val; else delete ST.indispo[empId][dd][part];
   if(FB) ecrire(dbNode+"/indispo/"+empId+"/"+dd+"/"+part, val||null);
+}
+let tMir; const majMirroirCvt=()=>{ clearTimeout(tMir); tMir=setTimeout(mirroir,120); };
+const lireCvt=(d,p)=>{ const v=((ST.cvt||{})[d]||{})[p]; return v&&typeof v.n==="number"?v:null; };
+const nbCvt=(d,p)=>{ const v=lireCvt(d,p); return v?v.n:null; };
+function ecrireCvt(dd,part,n,src){
+  (ST.cvt[dd]||={});
+  majMirroirCvt();
+  if(n===null||n===undefined||n===""){ delete ST.cvt[dd][part]; }
+  else ST.cvt[dd][part]={n:+n,maj:Date.now(),src:src||"manuel"};
+  if(FB) ecrire(dbNode+"/couverts/"+dd+"/"+part, n===null||n===undefined||n===""?null:ST.cvt[dd][part]);
+}
+/* heures planifiées de tous les salariés sur un service */
+function heuresService(dd,part){
+  let t=0;
+  for(const e of listeEmployes()) t+=duree(lireCreneau(e.id,dd,part));
+  return t;
 }
 const lireIndispo=(e,d,p)=>((ST.indispo||{})[e]||{})[d]&&ST.indispo[e][d][p]||null;
 const semaineSid = sid => sid===semId(lundi) ? ST.sem : (ST.cache[sid]||{});
@@ -1875,14 +1923,64 @@ function etatVide(){
     <p>Ajoutez votre équipe pour commencer à planifier, ou élargissez les filtres.</p>
     <button class="btn primary" onclick="location.hash='#/personnel'">Ouvrir le personnel</button></div>`;
 }
+function bandeauCvt(dd){
+  const r=R();
+  return `<div class="cvtjour">
+    <b>Couverts réservés</b>
+    ${PARTS.map(p=>{
+      const n=nbCvt(dd,p.id), hs=heuresService(dd,p.id);
+      const c = n===null ? "var(--ink-3)" : n>=r.cvtFort ? "var(--rouge)"
+              : n>=r.cvtMoyen ? "var(--accent)" : "var(--bleu)";
+      const ratio=(n&&hs)?(hs/60/n).toFixed(2).replace(".",",")+" h/cvt":"";
+      return `<span class="bloc"><span class="muted">${p.lab}</span>
+        <input type="number" min="0" max="999" data-cvt="${dd}|${p.id}"
+          value="${n===null?"":n}" placeholder="—" style="color:${c}">
+        ${ratio?`<span class="rat">${ratio}</span>`:""}</span>`;
+    }).join("")}
+    <span class="rat" style="margin-left:auto">${
+      (()=>{const t=PARTS.reduce((a,p)=>a+(nbCvt(dd,p.id)||0),0);
+            const hh=PARTS.reduce((a,p)=>a+heuresService(dd,p.id),0);
+            return t?`${t} couverts sur la journée · ${fmt(hh)} planifiées`:"";})()}</span>
+  </div>`;
+}
+function celluleCvt(dd,part,we){
+  const r=R(), n=nbCvt(dd,part), v=lireCvt(dd,part);
+  const c = n===null ? "var(--ink-3)" : n>=r.cvtFort ? "var(--rouge)"
+          : n>=r.cvtMoyen ? "var(--accent)" : "var(--bleu)";
+  const hs=heuresService(dd,part);
+  const ratio = (n&&hs) ? (hs/60/n).toFixed(2).replace(".",",")+" h/cvt" : "";
+  const ti = v ? (v.src==="zenchef"?"Zenchef":"saisi à la main")
+      +(v.maj?" · "+new Date(v.maj).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"")
+      : "Nombre de couverts réservés";
+  return `<th class="cvt${we?" we":""}" title="${esc(ti)}">
+    <input type="number" min="0" max="999" data-cvt="${dd}|${part}" value="${n===null?"":n}"
+      placeholder="—" style="color:${c}">
+    <span class="rat">${ratio||(n!==null?"":"&nbsp;")}</span></th>`;
+}
+function brancherCvt(){
+  $$("[data-cvt]").forEach(i=>{
+    i.addEventListener("wheel",e=>e.preventDefault(),{passive:false});
+    i.onchange=()=>{
+      const [dd,part]=i.dataset.cvt.split("|");
+      ecrireCvt(dd,part,i.value===""?null:Math.max(0,+i.value));
+      tracer("Couverts du "+dd+" "+part+" : "+(i.value||"effacé"));
+      /* le réaffichage attend la fin du cycle de focus, sinon le champ
+         est retiré du document pendant son propre événement */
+      setTimeout(rendre,0);
+    };
+  });
+}
 function grilleSemaine(emps,js){
   const parts=partsVis(), today=ymd(new Date());
-  let h='<table class="pl"><thead><tr><th class="corner" rowspan="2">Salarié</th>';
+  let h='<table class="pl"><thead><tr><th class="corner" rowspan="3">Salarié</th>';
   for(const d of js){const we=d.getDay()===0||d.getDay()===6;
     h+=`<th class="day${we?" we":""}${ymd(d)===today?" today":""}" colspan="${parts.length}">${JOURS[(d.getDay()||7)-1]} ${pad(d.getDate())}/${pad(d.getMonth()+1)}</th>`;}
-  h+='<th class="cornerc" rowspan="2">Compteurs</th></tr><tr>';
+  h+='<th class="cornerc" rowspan="3">Compteurs</th></tr><tr>';
   for(const d of js){const we=d.getDay()===0||d.getDay()===6;
     for(const p of parts) h+=`<th class="part${we?" we":""}">${p.lab}</th>`;}
+  h+='</tr><tr>';
+  for(const d of js){const dd=ymd(d), we=d.getDay()===0||d.getDay()===6;
+    for(const p of parts) h+=celluleCvt(dd,p.id,we);}
   h+='</tr></thead>';
   const nb=2+js.length*parts.length;
   const grp=parSecteur(emps,js);
@@ -1940,7 +2038,7 @@ function totauxGroupe(list,js,parts,srv){
 function vueJourHTML(emps,js){
   const parts=partsVis(), d=js[jourActif], dd=ymd(d);
   const cols=`grid-template-columns:1fr ${parts.map(()=>"minmax(78px,96px)").join(" ")}`;
-  let h=`<div class="mday"><div class="mhead" style="${cols}"><span>${JOURS_L[jourActif]} ${pad(d.getDate())}/${pad(d.getMonth()+1)}</span>`;
+  let h=`<div class="mday">${bandeauCvt(dd)}<div class="mhead" style="${cols}"><span>${JOURS_L[jourActif]} ${pad(d.getDate())}/${pad(d.getMonth()+1)}</span>`;
   for(const p of parts) h+=`<span>${p.lab}</span>`;
   h+=`</div>`;
   const grp=parSecteur(emps,[d]);
@@ -1968,6 +2066,7 @@ function vueJourHTML(emps,js){
   return h+`</div>`;
 }
 function brancherPlanning(){
+  brancherCvt();
   $$("#page [data-fold]").forEach(b=>b.onclick=()=>{const s=b.dataset.fold;ST.replie[s]=!ST.replie[s];mirroir();rendre()});
   $$("#page [data-emp]").forEach(b=>b.onclick=ev=>{ev.stopPropagation();ouvrirEmp(b.dataset.emp)});
   $$("#page [data-copy]").forEach(b=>b.onclick=ev=>{ev.stopPropagation();dlgCopie(b.dataset.copy)});
@@ -1988,7 +2087,7 @@ VUES.journalier = ()=>{
   const emps=empVisibles(), js=jours();
   if(!emps.length) return page(etatVide());
   const d=js[jourActif], dd=ymd(d), parts=partsVis();
-  let h=`<div class="card" style="overflow:hidden"><table class="tb"><thead><tr>
+  let h=bandeauCvt(dd)+`<div class="card" style="overflow:hidden"><table class="tb"><thead><tr>
     <th>Salarié</th><th>Poste</th>${parts.map(p=>`<th>${p.lab}</th>`).join("")}<th class="num">Heures du jour</th></tr></thead><tbody>`;
   const grp=parSecteur(emps,[d]);
   for(const srv of ST.cfg.services){
@@ -2025,9 +2124,10 @@ VUES.timeline = ()=>{
   if(!emps.length) return page(etatVide());
   const H0=6, H1=26, N=H1-H0;
   const dd=ymd(js[jourActif]);
+  const tete=bandeauCvt(dd);
   const cols=`grid-template-columns:200px 1fr`;
   const heures=Array.from({length:N},(_,i)=>((H0+i)%24));
-  let h=`<div class="card tl" style="overflow:hidden">
+  let h=tete+`<div class="card tl" style="overflow:hidden">
     <div class="tlhead" style="${cols}"><span style="border:none;padding-left:12px">Heure</span>
     <div style="display:grid;grid-template-columns:repeat(${N},1fr)">`+
     heures.map(x=>`<span>${pad(x)}h</span>`).join("")+`</div></div>`;
@@ -2734,6 +2834,10 @@ VUES.regles = ()=>{
         ${ch("rSerie","Jours consécutifs",r.joursMax,"jours maximum","1")}
         ${ch("rJour","Amplitude journalière",r.maxJour/60,"heures","0.5")}
       </div>
+      <div class="row2" style="margin-top:12px">
+        ${ch("rCvtM","Service chargé à partir de",r.cvtMoyen,"couverts","1")}
+        ${ch("rCvtF","Service tendu à partir de",r.cvtFort,"couverts","1")}
+      </div>
       ${ch("rSem","Durée hebdomadaire maximale",r.maxSemaine/60,"heures","0.5")}
     </div>
 
@@ -2792,6 +2896,7 @@ VUES.regles = ()=>{
       repasMidi:+$("#rRm").value||0, repasSoir:+$("#rRs").value||0,
       valeurRepas:parseFloat($("#rVr").value)||0,
       indemniteNourriture:parseFloat($("#rIn").value)||0,
+      cvtMoyen:+$("#rCvtM").value||20, cvtFort:+$("#rCvtF").value||35,
       cpParMois:parseFloat($("#rCp").value)||2.5,
       cpDebutPeriode:$("#rCpd").value, cpSamedi:$("#rCps").value==="1"
     };

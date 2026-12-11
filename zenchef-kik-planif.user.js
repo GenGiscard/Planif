@@ -1,0 +1,276 @@
+// ==UserScript==
+// @name         Zenchef vers Kik Planif'
+// @namespace    kik-planif
+// @version      1.0
+// @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
+// @author       Kik Planif'
+// @match        https://app.zenchef.com/*
+// @match        https://*.zenchef.com/*
+// @grant        GM_xmlhttpRequest
+// @connect      firebasedatabase.app
+// @connect      firebaseio.com
+// @run-at       document-start
+// ==/UserScript==
+
+(function(){
+"use strict";
+
+/* ====================================================================
+   RÉGLAGES — la seule partie à modifier
+   ==================================================================== */
+const CFG = {
+  base:   "https://towerdefense-c303b-default-rtdb.europe-west1.firebasedatabase.app",
+  noeud:  "planning",      // même nœud que dans Mon établissement
+  secret: "",              // à remplir seulement si vos règles exigent un secret
+  seuilSoir: 16*60+30,     // bascule midi / soir, en minutes
+  horizon: 60,             // ne garde que les jours à moins de 60 jours
+  attente: 2500            // délai avant envoi, pour grouper les appels
+};
+
+/* ====================================================================
+   CAPTURE DES RÉPONSES DE ZENCHEF
+   Le script n'ouvre rien et ne clique nulle part : il écoute les
+   données que la page reçoit déjà pour s'afficher.
+   ==================================================================== */
+const CLE_DATE  = /^(date|day|jour|booking_date|reservation_date|date_time|datetime|start|start_date|startDate)$/i;
+const CLE_HEURE = /^(time|hour|heure|booking_time|start_time|startTime|slot|arrival|arrival_time)$/i;
+const CLE_CVT   = /^(guests|pax|nb_guests|nbguests|covers|couverts|people|persons|nb_persons|nbpersons|seats|party_size|partysize|nb_couverts|nbcouverts)$/i;
+const CLE_STATUT= /^(status|state|etat|statut|booking_status)$/i;
+const CLE_ID    = /^(id|_id|uuid|booking_id|reservation_id|ref|reference)$/i;
+
+const ANNULE = /cancel|annul|refus|declin|no[_\s-]?show|absent|deleted|waiting|attente|pending/i;
+
+const vues = new Map();      // identifiant -> réservation
+let brutes = [];             // dernières réponses, pour le diagnostic
+let tEnvoi = null, derniere = null, compteurVues = 0;
+
+function estDate(v){ return typeof v==="string" && /^\d{4}-\d{2}-\d{2}/.test(v); }
+function heureDe(v){
+  if(typeof v!=="string") return null;
+  const m = v.match(/(\d{1,2}):(\d{2})/);
+  return m ? String(m[1]).padStart(2,"0")+":"+m[2] : null;
+}
+
+/* Date portée par un objet, éventuellement transmise à ses enfants
+   (certaines réponses groupent les réservations sous un objet « jour »). */
+function dateDe(o){
+  for(const [k,v] of Object.entries(o))
+    if(CLE_DATE.test(k) && estDate(v)) return v.slice(0,10);
+  return null;
+}
+
+/* Reconnaît un objet « réservation ». Exige une heure : sans elle, on ne
+   saurait pas la rattacher au midi ou au soir, et c'est aussi ce qui
+   distingue une réservation d'une ligne de statistiques journalières. */
+function lire(o, dateCtx){
+  if(!o || typeof o!=="object" || Array.isArray(o)) return null;
+  let date=null, heure=null, cvt=null, statut="", id=null;
+  for(const [k,v] of Object.entries(o)){
+    if(v===null || v===undefined) continue;
+    if(date===null && CLE_DATE.test(k) && estDate(v)){ date=v.slice(0,10); if(!heure) heure=heureDe(v); }
+    if(heure===null && CLE_HEURE.test(k)) heure=heureDe(v);
+    if(cvt===null && CLE_CVT.test(k) && typeof v==="number" && v>=0 && v<500) cvt=v;
+    if(!statut && CLE_STATUT.test(k) && typeof v==="string") statut=v;
+    if(id===null && CLE_ID.test(k) && (typeof v==="string"||typeof v==="number")) id=String(v);
+  }
+  if(!date) date = dateCtx || null;
+  if(!date || cvt===null || heure===null) return null;
+  /* un identifiant ou un statut : c'est ce qui sépare une réservation
+     d'un simple créneau de disponibilité, qui n'en a ni l'un ni l'autre */
+  if(id===null && !statut) return null;
+  return {id: id || (date+"|"+heure+"|"+cvt), date, heure, cvt, statut};
+}
+
+/* Parcourt une réponse JSON et retient tout ce qui ressemble à une réservation. */
+function fouiller(n, trouve, prof, dateCtx){
+  if(prof>7 || !n || typeof n!=="object") return;
+  if(Array.isArray(n)){ for(const x of n) fouiller(x, trouve, prof+1, dateCtx); return; }
+  const r = lire(n, dateCtx);
+  if(r) trouve.push(r);
+  const ctx = dateDe(n) || dateCtx;
+  for(const v of Object.values(n)) if(v && typeof v==="object") fouiller(v, trouve, prof+1, ctx);
+}
+
+function traiter(texte, url){
+  if(!texte || texte.length<20 || texte.length>4_000_000) return;
+  let j; try{ j = JSON.parse(texte); }catch(e){ return; }
+  const trouve = [];
+  fouiller(j, trouve, 0);
+  if(!trouve.length) return;
+
+  brutes.unshift({url:String(url).slice(0,160), quand:new Date().toLocaleTimeString("fr-FR"), n:trouve.length,
+                  extrait:JSON.stringify(trouve.slice(0,3))});
+  brutes = brutes.slice(0,8);
+
+  const auj = new Date(); auj.setHours(0,0,0,0);
+  let neuf = 0;
+  for(const r of trouve){
+    const d = new Date(r.date+"T00:00:00");
+    if(isNaN(d) || (d-auj)/86400000 < -1 || (d-auj)/86400000 > CFG.horizon) continue;
+    if(!vues.has(r.id)) neuf++;
+    vues.set(r.id, r);
+  }
+  compteurVues = vues.size;
+  if(neuf || trouve.length) programmer();
+  majPanneau();
+}
+
+/* --- interception de fetch --- */
+const fetchOrigine = window.fetch;
+window.fetch = function(...a){
+  const p = fetchOrigine.apply(this, a);
+  p.then(rep=>{
+    try{
+      const url = (a[0] && a[0].url) || String(a[0]||"");
+      const t = rep.headers.get("content-type")||"";
+      if(t.includes("json")) rep.clone().text().then(x=>traiter(x,url)).catch(()=>{});
+    }catch(e){}
+  }).catch(()=>{});
+  return p;
+};
+
+/* --- interception de XMLHttpRequest --- */
+const ouvrirOrigine = XMLHttpRequest.prototype.open;
+const envoyerOrigine = XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open = function(m,u){ this.__kp = u; return ouvrirOrigine.apply(this, arguments); };
+XMLHttpRequest.prototype.send = function(){
+  this.addEventListener("load", ()=>{ try{ traiter(this.responseText, this.__kp); }catch(e){} });
+  return envoyerOrigine.apply(this, arguments);
+};
+
+/* ====================================================================
+   AGRÉGATION ET ENVOI
+   ==================================================================== */
+const minutes = h => { const [a,b]=h.split(":").map(Number); return (a||0)*60+(b||0); };
+
+function agreger(){
+  const out = {};
+  for(const r of vues.values()){
+    (out[r.date] ||= {midi:0, soir:0, annulees:0});
+    if(ANNULE.test(r.statut)){ out[r.date].annulees++; continue; }
+    out[r.date][minutes(r.heure) >= CFG.seuilSoir ? "soir" : "midi"] += r.cvt;
+  }
+  return out;
+}
+
+function charge(){
+  const a = agreger(), maj = Date.now(), corps = {};
+  for(const [d,v] of Object.entries(a))
+    corps[d] = {midi:{n:v.midi, src:"zenchef", maj}, soir:{n:v.soir, src:"zenchef", maj}};
+  return corps;
+}
+
+function envoyer(manuel){
+  const corps = charge();
+  if(!Object.keys(corps).length){ if(manuel) etat("Rien de détecté pour le moment"); return; }
+  const url = CFG.base.replace(/\/+$/,"") + "/" + CFG.noeud + "/couverts.json"
+            + (CFG.secret ? "?auth="+encodeURIComponent(CFG.secret) : "");
+  const fini = (ok,msg)=>{
+    derniere = new Date();
+    etat(ok ? "Envoyé à "+derniere.toLocaleTimeString("fr-FR") : "Échec : "+msg, !ok);
+    majPanneau();
+  };
+  if(typeof GM_xmlhttpRequest === "function"){
+    GM_xmlhttpRequest({
+      method:"PATCH", url, data: JSON.stringify(corps),
+      headers:{"Content-Type":"application/json"},
+      onload: r => fini(r.status>=200 && r.status<300, r.status+" "+String(r.responseText||"").slice(0,120)),
+      onerror: () => fini(false,"réseau")
+    });
+  } else {
+    fetchOrigine(url,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(corps)})
+      .then(r=>fini(r.ok, r.status+"")).catch(e=>fini(false,e.message));
+  }
+}
+
+function programmer(){
+  clearTimeout(tEnvoi);
+  tEnvoi = setTimeout(()=>envoyer(false), CFG.attente);
+}
+
+/* ====================================================================
+   PETIT PANNEAU DE CONTRÔLE
+   ==================================================================== */
+let boite, ligneEtat;
+function etat(t, erreur){
+  if(ligneEtat){ ligneEtat.textContent = t; ligneEtat.style.color = erreur ? "#c0392b" : "#2f8f5b"; }
+}
+function majPanneau(){
+  if(!boite) return;
+  const a = agreger();
+  const jours = Object.keys(a).sort().slice(0,8);
+  boite.querySelector(".kp-n").textContent = compteurVues + " réservation" + (compteurVues>1?"s":"");
+  boite.querySelector(".kp-liste").innerHTML = jours.length
+    ? jours.map(d=>{
+        const v=a[d], [,m,j]=d.split("-");
+        return `<div class="kp-l"><span>${j}/${m}</span><b>${v.midi}</b><b>${v.soir}</b></div>`;
+      }).join("")
+    : '<div class="kp-vide">Ouvrez le cahier de réservations</div>';
+}
+function panneau(){
+  if(document.getElementById("kp-boite")) return;
+  const s = document.createElement("style");
+  s.textContent = `
+  #kp-boite{position:fixed;right:14px;bottom:14px;z-index:2147483000;width:218px;
+    font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:#fff;color:#233043;border:1px solid #c3ced8;border-radius:9px;
+    box-shadow:0 8px 24px rgba(12,22,32,.22);overflow:hidden}
+  #kp-boite .kp-t{display:flex;align-items:center;gap:7px;padding:8px 10px;background:#e8763f;color:#fff;font-weight:650}
+  #kp-boite .kp-t span{flex:1}
+  #kp-boite .kp-t button{background:rgba(255,255,255,.22);border:none;color:#fff;border-radius:4px;
+    width:20px;height:20px;cursor:pointer;font-size:13px;line-height:1}
+  #kp-boite .kp-c{padding:9px 10px}
+  #kp-boite .kp-n{font-weight:650;display:block;margin-bottom:6px}
+  #kp-boite .kp-ent{display:flex;justify-content:space-between;font-size:9.5px;color:#8496a6;
+    font-weight:650;padding-bottom:3px;border-bottom:1px solid #dde3e9;margin-bottom:3px}
+  #kp-boite .kp-l{display:flex;justify-content:space-between;padding:2px 0;font-variant-numeric:tabular-nums}
+  #kp-boite .kp-l b{width:34px;text-align:right}
+  #kp-boite .kp-vide{color:#8496a6;padding:6px 0}
+  #kp-boite .kp-e{font-size:10.5px;margin-top:7px;min-height:14px}
+  #kp-boite .kp-b{display:flex;gap:5px;margin-top:8px}
+  #kp-boite .kp-b button{flex:1;border:1px solid #c3ced8;background:#fff;border-radius:5px;
+    padding:5px;cursor:pointer;font-size:11px;color:#233043}
+  #kp-boite .kp-b button.p{background:#e8763f;border-color:#e8763f;color:#fff;font-weight:600}
+  #kp-boite.kp-plie .kp-c{display:none}`;
+  document.documentElement.appendChild(s);
+
+  boite = document.createElement("div");
+  boite.id = "kp-boite";
+  boite.innerHTML = `
+    <div class="kp-t"><span>Kik Planif'</span>
+      <button class="kp-plier" title="Replier">–</button></div>
+    <div class="kp-c">
+      <span class="kp-n">0 réservation</span>
+      <div class="kp-ent"><span>Jour</span><span>Midi</span><span>Soir</span></div>
+      <div class="kp-liste"></div>
+      <div class="kp-e"></div>
+      <div class="kp-b">
+        <button class="p kp-env">Envoyer</button>
+        <button class="kp-diag">Diagnostic</button>
+      </div>
+    </div>`;
+  document.body.appendChild(boite);
+  ligneEtat = boite.querySelector(".kp-e");
+  boite.querySelector(".kp-plier").onclick = ()=>boite.classList.toggle("kp-plie");
+  boite.querySelector(".kp-env").onclick = ()=>envoyer(true);
+  boite.querySelector(".kp-diag").onclick = ()=>{
+    const r = {reponsesVues: brutes, totalReservations: vues.size,
+               exemple: [...vues.values()].slice(0,5), agrege: agreger()};
+    console.log("%cKik Planif' — diagnostic", "font-weight:bold;color:#e8763f", r);
+    navigator.clipboard?.writeText(JSON.stringify(r,null,1)).then(
+      ()=>etat("Diagnostic copié, collez-le dans la conversation"),
+      ()=>etat("Diagnostic dans la console (F12)"));
+  };
+  majPanneau();
+}
+
+if(document.readyState==="loading")
+  document.addEventListener("DOMContentLoaded", panneau);
+else panneau();
+
+/* renvoi régulier, au cas où la page reste ouverte toute la journée */
+setInterval(()=>{ if(vues.size) envoyer(false); }, 10*60*1000);
+
+/* accessible depuis la console pour mise au point */
+window.__kikPlanif = {vues, agreger, charge, envoyer, brutes, CFG};
+})();

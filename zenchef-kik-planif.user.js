@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zenchef vers Kik Planif'
 // @namespace    kik-planif
-// @version      1.2
+// @version      1.3
 // @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
 // @author       Kik Planif'
 // @match        https://app.zenchef.com/*
@@ -47,7 +47,7 @@ const ISO    = /\d{4}-\d{2}-\d{2}/g;
 const vues    = new Map();   // identifiant -> réservation
 const balayes = new Set();   // jours effectivement interrogés, zéros compris
 let modele = null;           // requête type, apprise en observant la page
-let brutes = [], tEnvoi = null, derniere = null, enCours = false, balayeFait = false;
+let brutes = [], rejouees = [], tEnvoi = null, derniere = null, enCours = false, balayeFait = false;
 
 function estDate(v){ return typeof v==="string" && /^\d{4}-\d{2}-\d{2}/.test(v); }
 function heureDe(v){
@@ -185,7 +185,8 @@ async function balayer(manuel){
   }
   enCours = true;
   const total = CFG.jours;
-  let vus = 0;
+  let vus = 0, rates = 0;
+  rejouees = [];
   for(let i=0; i<total; i++){
     const d = jourPlus(i);
     etat("Balayage "+(i+1)+"/"+total+" · "+d.slice(8)+"/"+d.slice(5,7));
@@ -197,15 +198,24 @@ async function balayer(manuel){
       const rep = await fetchOrigine(url, opt);
       if(rep.ok){
         const txt = await rep.text();
-        vus += traiter(txt, {url}, true);
-        balayes.add(d);           // jour interrogé : son zéro est un vrai zéro
-      }
-    }catch(e){}
+        /* Zenchef peut ignorer la date qu'on lui passe et renvoyer la
+           journée affichée à l'écran. Sans cette vérification, on
+           inscrirait 0 couvert sur des jours qui n'ont jamais été lus. */
+        const repond = txt.indexOf(d) >= 0;
+        if(rejouees.length < 3) rejouees.push({jour:d, repondPourCeJour:repond, extrait:txt.slice(0,500)});
+        if(repond){ vus += traiter(txt, {url}, true); balayes.add(d); }
+        else rates++;
+      } else rates++;
+    }catch(e){ rates++; }
     majPanneau();
     await new Promise(r=>setTimeout(r, CFG.pause));
   }
   enCours = false;
-  etat("Balayage fini · "+balayes.size+" jours");
+  if(rates > total/2){
+    etat("La date n'est pas prise en compte · cliquez sur Diag.", true);
+    return;                       // rien n'est envoyé : aucun faux zéro
+  }
+  etat("Balayage fini · "+balayes.size+" jours"+(rates?" · "+rates+" sans réponse":""));
   envoyer(false);
 }
 
@@ -333,8 +343,9 @@ function panneau(){
   boite.querySelector(".kp-bal").onclick  = ()=>balayer(true);
   boite.querySelector(".kp-env").onclick  = ()=>envoyer(true);
   boite.querySelector(".kp-diag").onclick = ()=>{
-    const r = {modele, reponsesVues: brutes, totalReservations: vues.size,
-               joursBalayes:[...balayes], exemple:[...vues.values()].slice(0,5), agrege: agreger()};
+    const r = {modele, reponsesVues: brutes, reponsesRejouees: rejouees,
+               totalReservations: vues.size, joursBalayes:[...balayes],
+               exemple:[...vues.values()].slice(0,5), agrege: agreger()};
     console.log("%cKik Planif' — diagnostic", "font-weight:bold;color:#e8763f", r);
     navigator.clipboard?.writeText(JSON.stringify(r,null,1)).then(
       ()=>etat("Diagnostic copié, collez-le dans la conversation"),

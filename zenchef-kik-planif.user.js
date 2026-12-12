@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zenchef vers Kik Planif'
 // @namespace    kik-planif
-// @version      1.1
+// @version      1.2
 // @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
 // @author       Kik Planif'
 // @match        https://app.zenchef.com/*
@@ -23,7 +23,7 @@ const CFG = {
   noeud:  "planning",      // même nœud que dans Mon établissement
   secret: "",              // à remplir seulement si vos règles exigent un secret
   seuilSoir: 16*60+30,     // bascule midi / soir, en minutes
-  jours: 14,               // nombre de jours balayés à partir d'aujourd'hui
+  jours: 21,               // nombre de jours balayés à partir d'aujourd'hui
   horizon: 60,             // ignore les réservations au-delà de 60 jours
   attente: 2500,           // délai avant envoi, pour grouper les appels
   pause: 400               // délai entre deux jours balayés, pour ménager Zenchef
@@ -270,7 +270,7 @@ function etat(t, erreur){
 function majPanneau(){
   if(!boite) return;
   const a = agreger();
-  const jours = Object.keys(a).sort().slice(0,10);
+  const jours = Object.keys(a).sort().slice(0,31);
   boite.querySelector(".kp-n").textContent =
     vues.size + " réservation" + (vues.size>1?"s":"") + (balayes.size?" · "+balayes.size+" jours":"");
   boite.querySelector(".kp-liste").innerHTML = jours.length

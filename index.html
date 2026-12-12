@@ -221,13 +221,13 @@ table.pl th,table.pl td{border-right:1px solid var(--line);border-bottom:1px sol
 th.day{background:var(--card);position:sticky;top:0;z-index:5;text-align:center;font-weight:600;
   font-size:12.5px;color:var(--ink-2);padding:7px 4px 3px;border-bottom:none}
 th.day.today{color:var(--accent)}
-th.part{background:var(--card);position:sticky;top:29px;z-index:5;font-weight:500;font-size:11.5px;
+th.part{background:var(--card);position:sticky;top:var(--t2,29px);z-index:5;font-weight:500;font-size:11.5px;
   color:var(--ink-3);padding:3px 4px 6px;width:var(--colw);min-width:var(--colw);border-bottom:1px solid var(--line-2)}
 th.part.we,th.day.we{background:var(--card-2)}
-th.cvt{background:var(--card);position:sticky;top:58px;z-index:5;padding:2px 2px 4px;
+th.cvt{background:var(--card);position:sticky;top:var(--t3,58px);z-index:5;padding:2px 2px 4px;
   border-bottom:1px solid var(--line-2);text-align:center;line-height:1.1}
 th.cvt.we{background:var(--card-2)}
-th.corner.cvtlab,th.cornerc.cvtlab{top:58px;padding:4px 12px;font-weight:600;font-size:10.5px;
+th.corner.cvtlab,th.cornerc.cvtlab{top:var(--t3,58px);padding:4px 12px;font-weight:600;font-size:10.5px;
   color:var(--accent);letter-spacing:.2px;border-top:1px solid var(--line)}
 th.cornerc.cvtlab{padding:4px 10px}
 body.dense th.corner.cvtlab{font-size:9.5px;padding:3px 8px}
@@ -763,7 +763,7 @@ body.nopin .burger{display:block}
 /* ============================================================
    1. CONSTANTES
    ============================================================ */
-const VERSION = "v23 — ligne couverts étiquetée";
+const VERSION = "v24 — en-tête recalé";
 const LKEY = "silla-resto";
 const DEF_DB = "https://towerdefense-c303b-default-rtdb.europe-west1.firebasedatabase.app";
 const DB_ANCIENNES = ["https://towerdefense-c303b-default-rtdb.firebaseio.com",
@@ -1231,6 +1231,22 @@ async function imprimerSemaine(){
 }
 /* deuxième passe : on rétrécit tant que le tableau dépasse réellement */
 let reajuste=false, gelerSerre=false;
+/* Les rangées d'en-tête n'ont pas une hauteur fixe : elle change avec le
+   mode dense, le zoom du navigateur et la taille de police du système.
+   On mesure, sinon la ligne des couverts se décroche et vient recouvrir
+   la ligne de secteur dès le premier défilement. */
+function calerEntete(){
+  const t=document.querySelector("table.pl");
+  if(!t||!t.tHead||t.tHead.rows.length<3) return;
+  const r=t.tHead.rows;
+  const h1=r[0].getBoundingClientRect().height;
+  const h2=r[1].getBoundingClientRect().height;
+  const h3=r[2].getBoundingClientRect().height;
+  if(!h1||!h2) return;
+  t.style.setProperty("--t2", Math.round(h1)+"px");
+  t.style.setProperty("--t3", Math.round(h1+h2)+"px");
+  t.style.setProperty("--t4", Math.round(h1+h2+h3)+"px");
+}
 function verifierLargeur(){
   if(estMobile()||reajuste) return;
   const g=document.querySelector(".gridwrap"), t=g&&g.querySelector("table.pl");
@@ -1754,7 +1770,7 @@ async function rendre(){
   ajusterColonnes();
   const f=VUES[vue];
   if(f) await f(); else vueBientot();
-  ajusterColonnes(); verifierLargeur();
+  ajusterColonnes(); verifierLargeur(); calerEntete();
   brancherBarre();
 }
 
@@ -3803,7 +3819,7 @@ $("#btnPin").onclick=()=>{
 let tRedim;
 window.addEventListener("resize",()=>{
   clearTimeout(tRedim);
-  tRedim=setTimeout(()=>{ajusterColonnes();verifierLargeur();},120);
+  tRedim=setTimeout(()=>{ajusterColonnes();verifierLargeur();calerEntete();},120);
   if(!estMobile()){ fermerMenu(); const r=$("#rail"); if(r)r.classList.remove("open"); }
 });
 document.addEventListener("keydown",e=>{

@@ -1,0 +1,222 @@
+{
+  "rules": {
+    "td_duel": {
+      "rooms": {
+        ".read": true,
+        ".write": true
+      },
+      "raids": {
+        ".read": true,
+        ".write": true
+      },
+      "daily": {
+        ".read": true,
+        ".write": true
+      },
+      "stats": {
+        ".read": true,
+        ".write": true
+      },
+      "bank": {
+        ".read": true,
+        ".write": false
+      }
+    },
+    "planning": {
+      ".read": true,
+      ".write": true,
+      "employes": {
+        "$emp": {
+          ".validate": "newData.hasChildren(['nom'])",
+          "contrat": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 4200"
+          },
+          "ordre": {
+            ".validate": "newData.isNumber()"
+          },
+          "code": {
+            ".validate": "newData.isString() && newData.val().length >= 4 && newData.val().length <= 16"
+          }
+        }
+      },
+      "semaines": {
+        "$sem": {
+          ".validate": "$sem.matches(/^[0-9]{4}-W[0-9]{2}$/)",
+          "$emp": {
+            "$date": {
+              ".validate": "$date.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)",
+              "$part": {
+                ".validate": "$part.matches(/^(midi|soir)$/) && newData.hasChild('type')",
+                "type": {
+                  ".validate": "newData.val().matches(/^(travail|RH|CP|RTT|AT|MAL|FORM)$/)"
+                },
+                "debut": {
+                  ".validate": "newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+                },
+                "fin": {
+                  ".validate": "newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+                },
+                "pause": {
+                  ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300"
+                }
+              }
+            }
+          }
+        }
+      },
+      "reel": {
+        "$sem": {
+          "$emp": {
+            "$date": {
+              "$part": {
+                "debut": {
+                  ".validate": "newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+                },
+                "fin": {
+                  ".validate": "newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+                },
+                "pause": {
+                  ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300"
+                }
+              }
+            }
+          }
+        }
+      },
+      "validations": {
+        "$sem": {
+          ".validate": "$sem.matches(/^[0-9]{4}-W[0-9]{2}$/) && newData.hasChildren(['par','ts'])"
+        }
+      },
+      "traces": {
+        "$id": {
+          ".validate": "newData.hasChildren(['ts','quoi'])",
+          "ts": {
+            ".validate": "newData.isNumber()"
+          }
+        }
+      },
+      "indispo": {
+        "$emp": {
+          "$date": {
+            ".validate": "$date.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)",
+            "$part": {
+              ".validate": "$part.matches(/^(midi|soir)$/)",
+              "motif": {
+                ".validate": "newData.isString() && newData.val().length <= 200"
+              },
+              "ts": {
+                ".validate": "newData.isNumber()"
+              },
+              "$autre": {
+                ".validate": false
+              }
+            }
+          }
+        }
+      },
+      "couverts": {
+        "$date": {
+          ".validate": "$date.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)",
+          "$part": {
+            ".validate": "$part.matches(/^(midi|soir)$/) && newData.hasChild('n')",
+            "n": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 2000"
+            },
+            "maj": {
+              ".validate": "newData.isNumber()"
+            },
+            "src": {
+              ".validate": "newData.isString() && newData.val().length <= 20"
+            },
+            "$autre": {
+              ".validate": false
+            }
+          }
+        }
+      }
+    },
+    "planning_perso": {
+      "$code": {
+        ".read": true,
+        ".write": true,
+        ".validate": "$code.matches(/^[A-Z0-9]{4,16}$/)",
+        "info": {
+          ".validate": "newData.hasChildren(['nom'])"
+        },
+        "sem": {
+          "$sid": {
+            ".validate": "$sid.matches(/^[0-9]{4}-W[0-9]{2}$/)"
+          }
+        },
+        "point": {
+          "$sid": {
+            ".validate": "$sid.matches(/^[0-9]{4}-W[0-9]{2}$/)",
+            "$date": {
+              ".validate": "$date.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)",
+              "$part": {
+                ".validate": "$part.matches(/^(midi|soir)$/)",
+                "debut": {
+                  ".validate": "newData.val().matches(/^([0-9]{2}:[0-9]{2})?$/)"
+                },
+                "fin": {
+                  ".validate": "newData.val().matches(/^([0-9]{2}:[0-9]{2})?$/)"
+                },
+                "pause": {
+                  ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300"
+                },
+                "ts": {
+                  ".validate": "newData.isNumber()"
+                },
+                "$autre": {
+                  ".validate": false
+                }
+              }
+            }
+          }
+        },
+        "demandes": {
+          "$id": {
+            ".validate": "newData.hasChildren(['type','debut'])",
+            "type": {
+              ".validate": "newData.val().matches(/^(conge|indispo)$/)"
+            },
+            "debut": {
+              ".validate": "newData.val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)"
+            },
+            "fin": {
+              ".validate": "newData.val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)"
+            },
+            "part": {
+              ".validate": "newData.val().matches(/^(midi|soir)?$/)"
+            },
+            "motif": {
+              ".validate": "newData.isString() && newData.val().length <= 20"
+            },
+            "note": {
+              ".validate": "newData.isString() && newData.val().length <= 300"
+            },
+            "etat": {
+              ".validate": "newData.val().matches(/^(attente|ok|non)$/)"
+            },
+            "reponse": {
+              ".validate": "newData.isString() && newData.val().length <= 300"
+            },
+            "parQui": {
+              ".validate": "newData.isString() && newData.val().length <= 60"
+            },
+            "ts": {
+              ".validate": "newData.isNumber()"
+            },
+            "tsRep": {
+              ".validate": "newData.isNumber()"
+            },
+            "$autre": {
+              ".validate": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

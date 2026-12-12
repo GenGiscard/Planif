@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zenchef vers Kik Planif'
 // @namespace    kik-planif
-// @version      1.0
+// @version      1.1
 // @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
 // @author       Kik Planif'
 // @match        https://app.zenchef.com/*
@@ -23,8 +23,10 @@ const CFG = {
   noeud:  "planning",      // même nœud que dans Mon établissement
   secret: "",              // à remplir seulement si vos règles exigent un secret
   seuilSoir: 16*60+30,     // bascule midi / soir, en minutes
-  horizon: 60,             // ne garde que les jours à moins de 60 jours
-  attente: 2500            // délai avant envoi, pour grouper les appels
+  jours: 14,               // nombre de jours balayés à partir d'aujourd'hui
+  horizon: 60,             // ignore les réservations au-delà de 60 jours
+  attente: 2500,           // délai avant envoi, pour grouper les appels
+  pause: 400               // délai entre deux jours balayés, pour ménager Zenchef
 };
 
 /* ====================================================================
@@ -39,10 +41,13 @@ const CLE_STATUT= /^(status|state|etat|statut|booking_status)$/i;
 const CLE_ID    = /^(id|_id|uuid|booking_id|reservation_id|ref|reference)$/i;
 
 const ANNULE = /cancel|annul|refus|declin|no[_\s-]?show|absent|deleted|waiting|attente|pending/i;
+const DANGER = /mutation|create|update|delete|cancel|insert|remove|save/i;
+const ISO    = /\d{4}-\d{2}-\d{2}/g;
 
-const vues = new Map();      // identifiant -> réservation
-let brutes = [];             // dernières réponses, pour le diagnostic
-let tEnvoi = null, derniere = null, compteurVues = 0;
+const vues    = new Map();   // identifiant -> réservation
+const balayes = new Set();   // jours effectivement interrogés, zéros compris
+let modele = null;           // requête type, apprise en observant la page
+let brutes = [], tEnvoi = null, derniere = null, enCours = false, balayeFait = false;
 
 function estDate(v){ return typeof v==="string" && /^\d{4}-\d{2}-\d{2}/.test(v); }
 function heureDe(v){
@@ -50,6 +55,9 @@ function heureDe(v){
   const m = v.match(/(\d{1,2}):(\d{2})/);
   return m ? String(m[1]).padStart(2,"0")+":"+m[2] : null;
 }
+const pad = n => String(n).padStart(2,"0");
+const ymd = d => d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+function jourPlus(n){ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()+n); return ymd(d); }
 
 /* Date portée par un objet, éventuellement transmise à ses enfants
    (certaines réponses groupent les réservations sous un objet « jour »). */
@@ -81,7 +89,6 @@ function lire(o, dateCtx){
   return {id: id || (date+"|"+heure+"|"+cvt), date, heure, cvt, statut};
 }
 
-/* Parcourt une réponse JSON et retient tout ce qui ressemble à une réservation. */
 function fouiller(n, trouve, prof, dateCtx){
   if(prof>7 || !n || typeof n!=="object") return;
   if(Array.isArray(n)){ for(const x of n) fouiller(x, trouve, prof+1, dateCtx); return; }
@@ -91,52 +98,116 @@ function fouiller(n, trouve, prof, dateCtx){
   for(const v of Object.values(n)) if(v && typeof v==="object") fouiller(v, trouve, prof+1, ctx);
 }
 
-function traiter(texte, url){
-  if(!texte || texte.length<20 || texte.length>4_000_000) return;
-  let j; try{ j = JSON.parse(texte); }catch(e){ return; }
+/* Traite une réponse. `req` décrit la requête qui l'a produite ; si elle
+   contient des réservations, elle devient le modèle à rejouer. */
+function traiter(texte, req, silencieux){
+  if(!texte || texte.length<20 || texte.length>4000000) return 0;
+  let j; try{ j = JSON.parse(texte); }catch(e){ return 0; }
   const trouve = [];
-  fouiller(j, trouve, 0);
-  if(!trouve.length) return;
+  fouiller(j, trouve, 0, null);
+  if(!trouve.length) return 0;
 
-  brutes.unshift({url:String(url).slice(0,160), quand:new Date().toLocaleTimeString("fr-FR"), n:trouve.length,
-                  extrait:JSON.stringify(trouve.slice(0,3))});
-  brutes = brutes.slice(0,8);
+  if(req && req.url){
+    brutes.unshift({url:String(req.url).slice(0,160), quand:new Date().toLocaleTimeString("fr-FR"),
+                    n:trouve.length, extrait:JSON.stringify(trouve.slice(0,3))});
+    brutes = brutes.slice(0,8);
+    if(!silencieux) apprendre(req);
+  }
 
   const auj = new Date(); auj.setHours(0,0,0,0);
-  let neuf = 0;
   for(const r of trouve){
     const d = new Date(r.date+"T00:00:00");
     if(isNaN(d) || (d-auj)/86400000 < -1 || (d-auj)/86400000 > CFG.horizon) continue;
-    if(!vues.has(r.id)) neuf++;
     vues.set(r.id, r);
   }
-  compteurVues = vues.size;
-  if(neuf || trouve.length) programmer();
+  if(!silencieux) programmer();
   majPanneau();
+  return trouve.length;
+}
+
+/* Retient la requête comme modèle si elle porte une date et qu'elle est
+   sans effet de bord : on ne rejoue qu'une lecture. */
+function apprendre(req){
+  const sujet = String(req.url) + " " + String(req.body||"");
+  if(!ISO.test(sujet)) { ISO.lastIndex=0; return; }
+  ISO.lastIndex = 0;
+  const m = (req.methode||"GET").toUpperCase();
+  if(m !== "GET" && (m !== "POST" || DANGER.test(String(req.body||"")))) return;
+  if(!modele || (modele.url !== req.url)) etat("Requête apprise, balayage possible");
+  modele = {url:String(req.url), methode:m, body:req.body||null};
+  if(!balayeFait){ balayeFait = true; setTimeout(()=>balayer(false), 1500); }
 }
 
 /* --- interception de fetch --- */
 const fetchOrigine = window.fetch;
 window.fetch = function(...a){
   const p = fetchOrigine.apply(this, a);
+  let url="", methode="GET", body=null;
+  try{
+    if(a[0] && typeof a[0]==="object" && a[0].url){ url=a[0].url; methode=a[0].method||"GET"; }
+    else { url=String(a[0]||""); }
+    if(a[1]){ methode=a[1].method||methode; if(typeof a[1].body==="string") body=a[1].body; }
+  }catch(e){}
   p.then(rep=>{
     try{
-      const url = (a[0] && a[0].url) || String(a[0]||"");
       const t = rep.headers.get("content-type")||"";
-      if(t.includes("json")) rep.clone().text().then(x=>traiter(x,url)).catch(()=>{});
+      if(t.includes("json")) rep.clone().text().then(x=>traiter(x,{url,methode,body},false)).catch(()=>{});
     }catch(e){}
   }).catch(()=>{});
   return p;
 };
 
 /* --- interception de XMLHttpRequest --- */
-const ouvrirOrigine = XMLHttpRequest.prototype.open;
+const ouvrirOrigine  = XMLHttpRequest.prototype.open;
 const envoyerOrigine = XMLHttpRequest.prototype.send;
-XMLHttpRequest.prototype.open = function(m,u){ this.__kp = u; return ouvrirOrigine.apply(this, arguments); };
-XMLHttpRequest.prototype.send = function(){
-  this.addEventListener("load", ()=>{ try{ traiter(this.responseText, this.__kp); }catch(e){} });
+XMLHttpRequest.prototype.open = function(m,u){ this.__kpU=u; this.__kpM=m; return ouvrirOrigine.apply(this, arguments); };
+XMLHttpRequest.prototype.send = function(b){
+  const corps = typeof b==="string" ? b : null;
+  this.addEventListener("load", ()=>{
+    try{ traiter(this.responseText, {url:this.__kpU, methode:this.__kpM, body:corps}, false); }catch(e){}
+  });
   return envoyerOrigine.apply(this, arguments);
 };
+
+/* ====================================================================
+   BALAYAGE : rejouer la requête apprise pour chaque jour
+   ==================================================================== */
+function pourDate(txt, d){
+  if(!txt) return txt;
+  return String(txt).replace(ISO, d);
+}
+
+async function balayer(manuel){
+  if(enCours) return;
+  if(!modele){
+    etat(manuel ? "Ouvrez une fois le cahier de réservations" : "", true);
+    return;
+  }
+  enCours = true;
+  const total = CFG.jours;
+  let vus = 0;
+  for(let i=0; i<total; i++){
+    const d = jourPlus(i);
+    etat("Balayage "+(i+1)+"/"+total+" · "+d.slice(8)+"/"+d.slice(5,7));
+    try{
+      const url = pourDate(modele.url, d);
+      const opt = {method:modele.methode, credentials:"include", headers:{}};
+      if(modele.body){ opt.body = pourDate(modele.body, d);
+                       opt.headers["Content-Type"] = "application/json"; }
+      const rep = await fetchOrigine(url, opt);
+      if(rep.ok){
+        const txt = await rep.text();
+        vus += traiter(txt, {url}, true);
+        balayes.add(d);           // jour interrogé : son zéro est un vrai zéro
+      }
+    }catch(e){}
+    majPanneau();
+    await new Promise(r=>setTimeout(r, CFG.pause));
+  }
+  enCours = false;
+  etat("Balayage fini · "+balayes.size+" jours");
+  envoyer(false);
+}
 
 /* ====================================================================
    AGRÉGATION ET ENVOI
@@ -145,6 +216,7 @@ const minutes = h => { const [a,b]=h.split(":").map(Number); return (a||0)*60+(b
 
 function agreger(){
   const out = {};
+  for(const d of balayes) out[d] = {midi:0, soir:0, annulees:0};  // zéros assumés
   for(const r of vues.values()){
     (out[r.date] ||= {midi:0, soir:0, annulees:0});
     if(ANNULE.test(r.statut)){ out[r.date].annulees++; continue; }
@@ -198,20 +270,23 @@ function etat(t, erreur){
 function majPanneau(){
   if(!boite) return;
   const a = agreger();
-  const jours = Object.keys(a).sort().slice(0,8);
-  boite.querySelector(".kp-n").textContent = compteurVues + " réservation" + (compteurVues>1?"s":"");
+  const jours = Object.keys(a).sort().slice(0,10);
+  boite.querySelector(".kp-n").textContent =
+    vues.size + " réservation" + (vues.size>1?"s":"") + (balayes.size?" · "+balayes.size+" jours":"");
   boite.querySelector(".kp-liste").innerHTML = jours.length
     ? jours.map(d=>{
         const v=a[d], [,m,j]=d.split("-");
         return `<div class="kp-l"><span>${j}/${m}</span><b>${v.midi}</b><b>${v.soir}</b></div>`;
       }).join("")
     : '<div class="kp-vide">Ouvrez le cahier de réservations</div>';
+  const bb = boite.querySelector(".kp-bal");
+  if(bb){ bb.disabled = enCours || !modele; bb.textContent = enCours ? "..." : "Balayer"; }
 }
 function panneau(){
   if(document.getElementById("kp-boite")) return;
   const s = document.createElement("style");
   s.textContent = `
-  #kp-boite{position:fixed;right:14px;bottom:14px;z-index:2147483000;width:218px;
+  #kp-boite{position:fixed;right:14px;bottom:14px;z-index:2147483000;width:228px;
     font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
     background:#fff;color:#233043;border:1px solid #c3ced8;border-radius:9px;
     box-shadow:0 8px 24px rgba(12,22,32,.22);overflow:hidden}
@@ -225,12 +300,14 @@ function panneau(){
     font-weight:650;padding-bottom:3px;border-bottom:1px solid #dde3e9;margin-bottom:3px}
   #kp-boite .kp-l{display:flex;justify-content:space-between;padding:2px 0;font-variant-numeric:tabular-nums}
   #kp-boite .kp-l b{width:34px;text-align:right}
+  #kp-boite .kp-liste{max-height:168px;overflow:auto}
   #kp-boite .kp-vide{color:#8496a6;padding:6px 0}
   #kp-boite .kp-e{font-size:10.5px;margin-top:7px;min-height:14px}
   #kp-boite .kp-b{display:flex;gap:5px;margin-top:8px}
   #kp-boite .kp-b button{flex:1;border:1px solid #c3ced8;background:#fff;border-radius:5px;
-    padding:5px;cursor:pointer;font-size:11px;color:#233043}
+    padding:5px 3px;cursor:pointer;font-size:11px;color:#233043}
   #kp-boite .kp-b button.p{background:#e8763f;border-color:#e8763f;color:#fff;font-weight:600}
+  #kp-boite .kp-b button:disabled{opacity:.45;cursor:default}
   #kp-boite.kp-plie .kp-c{display:none}`;
   document.documentElement.appendChild(s);
 
@@ -245,17 +322,19 @@ function panneau(){
       <div class="kp-liste"></div>
       <div class="kp-e"></div>
       <div class="kp-b">
-        <button class="p kp-env">Envoyer</button>
-        <button class="kp-diag">Diagnostic</button>
+        <button class="p kp-bal" disabled>Balayer</button>
+        <button class="kp-env">Envoyer</button>
+        <button class="kp-diag">Diag.</button>
       </div>
     </div>`;
   document.body.appendChild(boite);
   ligneEtat = boite.querySelector(".kp-e");
   boite.querySelector(".kp-plier").onclick = ()=>boite.classList.toggle("kp-plie");
-  boite.querySelector(".kp-env").onclick = ()=>envoyer(true);
+  boite.querySelector(".kp-bal").onclick  = ()=>balayer(true);
+  boite.querySelector(".kp-env").onclick  = ()=>envoyer(true);
   boite.querySelector(".kp-diag").onclick = ()=>{
-    const r = {reponsesVues: brutes, totalReservations: vues.size,
-               exemple: [...vues.values()].slice(0,5), agrege: agreger()};
+    const r = {modele, reponsesVues: brutes, totalReservations: vues.size,
+               joursBalayes:[...balayes], exemple:[...vues.values()].slice(0,5), agrege: agreger()};
     console.log("%cKik Planif' — diagnostic", "font-weight:bold;color:#e8763f", r);
     navigator.clipboard?.writeText(JSON.stringify(r,null,1)).then(
       ()=>etat("Diagnostic copié, collez-le dans la conversation"),
@@ -268,9 +347,8 @@ if(document.readyState==="loading")
   document.addEventListener("DOMContentLoaded", panneau);
 else panneau();
 
-/* renvoi régulier, au cas où la page reste ouverte toute la journée */
-setInterval(()=>{ if(vues.size) envoyer(false); }, 10*60*1000);
+/* balayage et renvoi réguliers, la page restant ouverte la journée */
+setInterval(()=>{ if(modele) balayer(false); else if(vues.size) envoyer(false); }, 10*60*1000);
 
-/* accessible depuis la console pour mise au point */
-window.__kikPlanif = {vues, agreger, charge, envoyer, brutes, CFG};
+window.__kikPlanif = {vues, balayes, agreger, charge, envoyer, balayer, get modele(){return modele;}, brutes, CFG};
 })();

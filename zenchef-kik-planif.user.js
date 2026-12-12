@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zenchef vers Kik Planif'
 // @namespace    kik-planif
-// @version      1.4
+// @version      1.6
 // @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
 // @author       Kik Planif'
 // @match        https://app.zenchef.com/*
@@ -26,7 +26,8 @@ const CFG = {
   jours: 21,               // nombre de jours balayés à partir d'aujourd'hui
   horizon: 60,             // ignore les réservations au-delà de 60 jours
   attente: 2500,           // délai avant envoi, pour grouper les appels
-  pause: 400               // délai entre deux jours balayés, pour ménager Zenchef
+  pause: 400,              // délai entre deux jours balayés, pour ménager Zenchef
+  pauseClic: 1500          // délai après un clic sur la flèche, le temps du chargement
 };
 
 /* ====================================================================
@@ -48,6 +49,8 @@ const vues    = new Map();   // identifiant -> réservation
 const balayes = new Set();   // jours effectivement interrogés, zéros compris
 let modele = null;           // requête type, apprise en observant la page
 let brutes = [], rejouees = [], tEnvoi = null, derniere = null, enCours = false, balayeFait = false;
+let dernierJson = 0;     // horodatage de la dernière réponse JSON reçue
+let modeParcours = false;  // vrai quand seul le parcours de l'écran fonctionne
 
 function estDate(v){ return typeof v==="string" && /^\d{4}-\d{2}-\d{2}/.test(v); }
 function heureDe(v){
@@ -103,6 +106,7 @@ function fouiller(n, trouve, prof, dateCtx){
 function traiter(texte, req, silencieux){
   if(!texte || texte.length<20 || texte.length>4000000) return 0;
   let j; try{ j = JSON.parse(texte); }catch(e){ return 0; }
+  dernierJson = Date.now();
   const trouve = [];
   fouiller(j, trouve, 0, null);
   if(!trouve.length) return 0;
@@ -208,11 +212,14 @@ function joursDansTexte(txt){
 
 async function balayer(manuel){
   if(enCours) return;
+  enCours = true;
   if(!modele){
-    etat(manuel ? "Ouvrez une fois le cahier de réservations" : "", true);
+    /* Aucune requête datée repérée : seul le parcours de l'écran peut aider. */
+    modeParcours = true;
+    await parcourir();
+    enCours = false;
     return;
   }
-  enCours = true;
   const total = CFG.jours;
   let vus = 0, rates = 0;
   rejouees = [];
@@ -268,13 +275,161 @@ async function balayer(manuel){
     majPanneau();
     await new Promise(r=>setTimeout(r, CFG.pause));
   }
-  enCours = false;
   if(rates > total/2){
-    etat("La date n'est pas prise en compte · cliquez sur Diag.", true);
-    return;                       // rien n'est envoyé : aucun faux zéro
+    /* La date ne passe ni par l'URL ni par le corps : on parcourt l'écran. */
+    etat("La date est interne à Zenchef · parcours des jours");
+    modeParcours = true;
+    await parcourir();
+    enCours = false;
+    return;
   }
+  enCours = false;
   etat("Balayage fini · "+balayes.size+" jours"+(rates?" · "+rates+" sans réponse":""));
   envoyer(false);
+}
+
+/* ====================================================================
+   DERNIER RECOURS : PARCOURIR LES JOURS DANS L'INTERFACE
+   Quand la date vit dans l'état interne de l'application et non dans la
+   requête, la rejouer ne sert à rien. On clique alors la flèche « jour
+   suivant », et Zenchef émet lui-même la bonne requête, qu'on capte.
+   ==================================================================== */
+const dormir = ms => new Promise(r=>setTimeout(r, ms));
+const MOIS = [["janv"],["févr","fevr"],["mars"],["avr"],["mai"],["juin"],
+              ["juil"],["août","aout"],["sept"],["oct"],["nov"],["déc","dec"]];
+
+/* L'élément le plus court qui affiche une date en toutes lettres. */
+function elementDate(){
+  const re = /(lun|mar|mer|jeu|ven|sam|dim)[a-z]*\.?\s+\d{1,2}\s+[a-zéû]/i;
+  let meilleur = null;
+  for(const e of document.querySelectorAll("button,span,div,a,p,h1,h2,h3")){
+    if(e.children.length > 2) continue;
+    const t = (e.textContent||"").trim();
+    if(t.length < 6 || t.length > 44) continue;
+    if(!re.test(t)) continue;
+    if(!meilleur || t.length < meilleur.textContent.trim().length) meilleur = e;
+  }
+  return meilleur;
+}
+
+/* « sam. 12 déc. » devient 2026-12-12. L'année est déduite : l'interface
+   ne l'affiche pas, et une date très en arrière appartient à l'an prochain. */
+function dateAffichee(){
+  const e = elementDate(); if(!e) return null;
+  const t = e.textContent.trim().toLowerCase();
+  const m = t.match(/(\d{1,2})\s+([a-zéûô]+)/);
+  if(!m) return null;
+  const jour = +m[1], mot = m[2].replace(/\./g,"");
+  let mois = -1;
+  MOIS.forEach((noms,i)=>{ if(noms.some(n=>mot.startsWith(n.slice(0,3)) && mot.startsWith(n.slice(0,4))||mot.startsWith(n))) mois = i; });
+  if(mois < 0) MOIS.forEach((noms,i)=>{ if(noms.some(n=>mot.startsWith(n.slice(0,3)))) mois = i; });
+  if(mois < 0) return null;
+  const auj = new Date(); auj.setHours(0,0,0,0);
+  let d = new Date(auj.getFullYear(), mois, jour);
+  if((d - auj)/86400000 < -300) d = new Date(auj.getFullYear()+1, mois, jour);
+  if((d - auj)/86400000 >  300) d = new Date(auj.getFullYear()-1, mois, jour);
+  return isNaN(d) ? null : ymd(d);
+}
+
+/* Les petits boutons alignés avec la date : les flèches sont parmi eux.
+   `cote` vaut "droite" pour le jour suivant, "gauche" pour le précédent. */
+function candidatsFleche(cote){
+  const z = elementDate(); if(!z) return [];
+  const rz = z.getBoundingClientRect();
+  const out = [];
+  let p = z.parentElement;
+  for(let i=0; i<5 && p; i++, p = p.parentElement){
+    for(const b of p.querySelectorAll("button,[role=button],a,svg,i")){
+      const r = b.getBoundingClientRect();
+      if(r.width < 8 || r.width > 72 || r.height < 8) continue;
+      if(Math.abs((r.top+r.bottom)/2 - (rz.top+rz.bottom)/2) > 34) continue;
+      if(cote === "droite" ? r.left < rz.right - 4 : r.right > rz.left + 4) continue;
+      const el = b.closest("button,[role=button],a") || b;
+      if(!out.includes(el)) out.push(el);
+    }
+    if(out.length) break;
+  }
+  out.sort((a,b)=>a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+  return cote === "droite" ? out : out.reverse();   // la flèche est la plus proche de la date
+}
+
+const ecartJours = (a,b) => Math.round((new Date(b+"T00:00:00") - new Date(a+"T00:00:00"))/86400000);
+const echap = () => document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+
+/* Essaie les candidats et retient celui qui décale la date d'un jour dans
+   le sens voulu. Les autres sont annulés en refermant ce qu'ils ont ouvert. */
+async function trouverFleche(cote){
+  const pas = cote === "droite" ? 1 : -1;
+  for(const c of candidatsFleche(cote)){
+    const avant = dateAffichee();
+    if(!avant) return null;
+    try{ c.click(); }catch(e){ continue; }
+    await dormir(1000);
+    echap();
+    const apres = dateAffichee();
+    if(apres && ecartJours(avant, apres) === pas) return c;
+  }
+  return null;
+}
+
+/* Attend qu'une réponse JSON arrive après le clic. Sans réponse, le jour
+   n'est pas marqué comme lu : pas de zéro inventé. */
+async function attendreReponse(depuis, max){
+  const t0 = Date.now();
+  while(Date.now() - t0 < max){
+    if(dernierJson > depuis) { await dormir(250); return true; }
+    await dormir(120);
+  }
+  return false;
+}
+
+/* Ramène l'écran sur `cible`, quel que soit l'endroit où on se trouve. */
+async function ramener(cible, suiv, prec){
+  for(let garde=0; garde<60; garde++){
+    const ici = dateAffichee();
+    if(!ici) return false;
+    const e = ecartJours(cible, ici);
+    if(e === 0) return true;
+    const b = e > 0 ? prec : suiv;
+    if(!b) return false;
+    b.click();
+    await dormir(600);
+  }
+  return false;
+}
+
+async function parcourir(){
+  const depart = dateAffichee();
+  if(!depart){ etat("Date introuvable à l'écran · cliquez sur Diag.", true); return false; }
+
+  etat("Repérage des flèches");
+  const suiv = await trouverFleche("droite");
+  const prec = await trouverFleche("gauche");
+  if(!suiv){
+    await ramener(depart, suiv, prec);
+    etat("Flèche « jour suivant » introuvable · cliquez sur Diag.", true);
+    return false;
+  }
+  await ramener(depart, suiv, prec);
+
+  balayes.add(depart);
+  for(let i = 1; i < CFG.jours; i++){
+    const avant = dateAffichee(), t = Date.now();
+    suiv.click();
+    await attendreReponse(t, CFG.pauseClic + 2500);
+    const apres = dateAffichee();
+    if(!apres || apres === avant) break;            // l'interface ne suit plus
+    if(dernierJson > t) balayes.add(apres);
+    etat("Parcours des jours " + (i+1) + "/" + CFG.jours + " · " + apres.slice(8) + "/" + apres.slice(5,7));
+    majPanneau();
+    await dormir(150);
+  }
+
+  const revenu = await ramener(depart, suiv, prec);
+  etat(revenu ? "Parcours fini · " + balayes.size + " jours"
+              : "Parcours fini · remettez l'écran sur le bon jour", !revenu);
+  envoyer(false);
+  return true;
 }
 
 /* ====================================================================
@@ -417,7 +572,15 @@ if(document.readyState==="loading")
 else panneau();
 
 /* balayage et renvoi réguliers, la page restant ouverte la journée */
-setInterval(()=>{ if(modele) balayer(false); else if(vues.size) envoyer(false); }, 10*60*1000);
+let tourMinute = 0;
+setInterval(()=>{
+  tourMinute++;
+  /* Le parcours fait défiler l'écran de Zenchef : on l'espace à une heure.
+     Les autres modes restent sur dix minutes. */
+  if(modeParcours){ if(tourMinute % 6 === 0) balayer(false); }
+  else if(modele) balayer(false);
+  else if(vues.size) envoyer(false);
+}, 10*60*1000);
 
 window.__kikPlanif = {vues, balayes, agreger, charge, envoyer, balayer, get modele(){return modele;}, brutes, CFG};
 })();

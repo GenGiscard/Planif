@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Zenchef vers Kik Planif'
 // @namespace    kik-planif
-// @version      1.3
+// @version      1.4
 // @description  Relève les couverts réservés dans ZenchefOS et les envoie au planning
 // @author       Kik Planif'
 // @match        https://app.zenchef.com/*
@@ -177,6 +177,35 @@ function pourDate(txt, d){
   return String(txt).replace(ISO, d);
 }
 
+/* Nombre de dates écrites dans un texte. On compte les occurrences et non
+   les valeurs distinctes : une vue d'une seule journée demandée à une API
+   de plage porte deux fois la même date (date_begin et date_end), ce qui
+   signale quand même une plage. */
+function nbDates(txt){
+  ISO.lastIndex = 0;
+  return ((String(txt||"")).match(ISO) || []).length;
+}
+function aUnePlage(){
+  return nbDates(modele.url) >= 2 || nbDates(modele.body) >= 2;
+}
+
+/* Remplace la première occurrence par `debut`, la dernière par `fin`,
+   et laisse les éventuelles dates du milieu en place. */
+function pourPlage(txt, debut, fin){
+  if(!txt) return txt;
+  const n = nbDates(txt);
+  if(n < 2) return txt;
+  let i = 0;
+  ISO.lastIndex = 0;
+  return String(txt).replace(ISO, m => { i++; return i===1 ? debut : (i===n ? fin : m); });
+}
+
+/* Une réponse qui couvre réellement une plage contient plusieurs jours. */
+function joursDansTexte(txt){
+  ISO.lastIndex = 0;
+  return new Set((txt.match(ISO)||[]).filter(d=>d>=jourPlus(0) && d<=jourPlus(CFG.jours))).size;
+}
+
 async function balayer(manuel){
   if(enCours) return;
   if(!modele){
@@ -187,6 +216,35 @@ async function balayer(manuel){
   const total = CFG.jours;
   let vus = 0, rates = 0;
   rejouees = [];
+
+  /* 1re tentative : une seule requête sur toute la plage. */
+  if(aUnePlage()){
+    const debut = jourPlus(0), fin = jourPlus(total-1);
+    etat("Demande des "+total+" jours en une fois");
+    try{
+      const url = pourPlage(modele.url, debut, fin);
+      const opt = {method:modele.methode, credentials:"include", headers:{}};
+      if(modele.body){ opt.body = pourPlage(modele.body, debut, fin);
+                       opt.headers["Content-Type"] = "application/json"; }
+      const rep = await fetchOrigine(url, opt);
+      if(rep.ok){
+        const txt = await rep.text();
+        const n = joursDansTexte(txt);
+        rejouees.push({mode:"plage", de:debut, a:fin, joursDistincts:n, extrait:txt.slice(0,500)});
+        if(n >= 2){
+          traiter(txt, {url}, true);
+          for(let i=0;i<total;i++) balayes.add(jourPlus(i));
+          enCours = false;
+          etat("Plage reçue · "+total+" jours en une requête");
+          envoyer(false);
+          return;
+        }
+      }
+    }catch(e){}
+    etat("Plage refusée, passage jour par jour");
+  }
+
+  /* 2e tentative : un jour après l'autre. */
   for(let i=0; i<total; i++){
     const d = jourPlus(i);
     etat("Balayage "+(i+1)+"/"+total+" · "+d.slice(8)+"/"+d.slice(5,7));
